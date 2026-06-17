@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>ARカメラフレーム | トヨタユナイテッド静岡</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000;
+            font-family: "Helvetica Neue", Arial, "Hiragino Kaku Gothic ProN", "Hiragino Sans", Meiryo, sans-serif;
+            position: fixed;
+        }
+
+        .camera-container {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            align-items: center;
+            overflow: hidden;
+        }
+
+        /* 撮影・プレビュー表示エリア */
+        .view-area {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        /* リアルタイムのカメラ映像 */
+        #video {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            z-index: 1;
+        }
+
+        /* 【重要】内カメラ（自撮り）の時だけ、撮影中のvideo要素のみを鏡写しにする */
+        .mirror-mode #video {
+            transform: scaleX(-1);
+        }
+
+        /* 撮影後のプレビュー写真（canvas） */
+        /* すでに鏡写しデータとして描画するため、CSSでの反転は一切行いません */
+        #preview-canvas {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            z-index: 2; /* videoより前面に重ねて表示 */
+        }
+
+        /* ARフレーム画像（上下左右が絶対に切れないように前面に配置） */
+        .frame-overlay {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            pointer-events: none;
+            z-index: 10; /* 最前面に固定 */
+        }
+
+        /* --- ユーザーインターフェース（UI） --- */
+        .top-banner {
+            position: absolute;
+            top: 15px;
+            width: 90%;
+            max-width: 400px;
+            background: rgba(0, 134, 206, 0.85); /* トヨタユナイテッド静岡様コーポレートブルー */
+            color: #fff;
+            text-align: center;
+            padding: 10px 15px;
+            border-radius: 25px;
+            font-weight: bold;
+            font-size: 14px;
+            letter-spacing: 0.5px;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+            z-index: 100;
+            border: 2px solid #FFE600; /* アクセントイエロー */
+            pointer-events: none;
+            top: calc(15px + env(safe-area-inset-top));
+        }
+
+        .controls-area {
+            position: absolute;
+            bottom: 30px;
+            width: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+            padding: 0 20px;
+            bottom: calc(30px + env(safe-area-inset-bottom));
+        }
+
+        .shutter-btn {
+            width: 76px;
+            height: 76px;
+            border-radius: 50%;
+            background-color: #fff;
+            border: 5px solid #0086CE;
+            box-shadow: 0 0 0 4px #fff, 0 4px 12px rgba(0,0,0,0.4);
+            cursor: pointer;
+            outline: none;
+        }
+        .shutter-btn:active {
+            transform: scale(0.92);
+            background-color: #e0e0e0;
+        }
+
+        .flip-btn {
+            position: absolute;
+            right: 40px;
+            width: 48px;
+            height: 48px;
+            border-radius: 50%;
+            background-color: rgba(255, 255, 255, 0.9);
+            border: 2px solid #0086CE;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.2);
+            cursor: pointer;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            outline: none;
+        }
+        .flip-btn svg {
+            width: 24px;
+            height: 24px;
+            fill: #0086CE;
+        }
+
+        .result-actions {
+            position: absolute;
+            bottom: 40px;
+            width: 90%;
+            max-width: 360px;
+            display: none; /* 初期状態は非表示 */
+            flex-direction: column;
+            gap: 12px;
+            z-index: 100;
+            bottom: calc(40px + env(safe-area-inset-bottom));
+        }
+
+        .action-btn {
+            width: 100%;
+            padding: 14px;
+            border-radius: 30px;
+            font-size: 16px;
+            font-weight: bold;
+            border: none;
+            cursor: pointer;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+            text-align: center;
+            outline: none;
+        }
+        .btn-share {
+            background-color: #FFE600; /* キャラクターやお花と同系統のハッピーイエロー */
+            color: #002D62; /* 深いネイビーで文字の可読性を確保 */
+        }
+        .btn-share:active {
+            background-color: #e6ce00;
+        }
+        .btn-retry {
+            background-color: rgba(255, 255, 255, 0.95);
+            color: #333;
+            border: 2px solid #ccc;
+        }
+        .btn-retry:active {
+            background-color: #e0e0e0;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="camera-container" id="main-container">
+        <div class="top-banner" id="top-banner">
+            📸 写真を撮ってSNSで投稿してね！
+        </div>
+
+        <div class="view-area">
+            <video id="video" autoplay playsinline muted></video>
+            <canvas id="preview-canvas" class="hidden"></canvas>
+            <img src="frame.png" class="frame-overlay" id="frame-img" alt="AR Frame">
+        </div>
+
+        <div class="controls-area" id="camera-controls">
+            <button class="shutter-btn" id="shutter-click" title="シャッター"></button>
+            <button class="flip-btn" id="camera-flip" title="カメラ切り替え">
+                <svg viewBox="0 0 24 24">
+                    <path d="M19 8l-4 4h3c0 3.31-2.69 6-6 6-1.01 0-1.97-.25-2.8-.7l-1.46 1.46C8.97 19.54 10.43 20 12 20c4.42 0 8-3.58 8-8h3l-4-4zM6 12c0-3.31 2.69-6 6-6 1.01 0 1.97 $.25 2.8.7l1.46-1.46C15.03 4.46 13.57 4 12 4c-4.42 0-8 3.58-8 8H1l4 4 4-4H6z"/>
+                </svg>
+            </button>
+        </div>
+
+        <div class="result-actions" id="result-controls">
+            <button class="action-btn btn-share" id="share-click">📤 写真を保存・シェアする</button>
+            <button class="action-btn btn-retry" id="retry-click">🔄 もう一度撮影</button>
+        </div>
+    </div>
+
+    <script>
+        const container = document.getElementById('main-container');
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('preview-canvas');
+        const frameImg = document.getElementById('frame-img');
+        const cameraControls = document.getElementById('camera-controls');
+        const resultControls = document.getElementById('result-controls');
+        const topBanner = document.getElementById('top-banner');
+        
+        const shutterBtn = document.getElementById('shutter-click');
+        const flipBtn = document.getElementById('camera-flip');
+        const retryBtn = document.getElementById('retry-click');
+        const shareBtn = document.getElementById('share-click');
+
+        let currentStream = null;
+        let useFacingMode = "environment"; /* 【ご要望】初期値は外カメラ */
+        let capturedBlob = null;
+
+        // 1. カメラストリームの開始
+        async function startCamera() {
+            if (currentStream) {
+                currentStream.getTracks().forEach(track => track.stop());
+            }
+
+            const constraints = {
+                video: {
+                    facingMode: useFacingMode,
+                    width: { ideal: 1920 },
+                    height: { ideal: 1080 }
+                },
+                audio: false
+            };
+
+            try {
+                currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+                video.srcObject = currentStream;
+                
+                // 内カメラ(user)の時だけ container に mirror-mode クラスを付与してCSSでvideoを反転
+                if (useFacingMode === "user") {
+                    container.classList.add('mirror-mode');
+                } else {
+                    container.classList.remove('mirror-mode');
+                }
+            } catch (err) {
+                console.error("カメラへのアクセスに失敗しました:", err);
+                alert("カメラの利用を許可してください。");
+            }
+        }
+
+        // 2. カメラ切り替え（イン／アウト）
+        flipBtn.addEventListener('click', () => {
+            useFacingMode = (useFacingMode === "user") ? "environment" : "user";
+            startCamera();
+        });
+
+        // 3. シャッターボタンを押した時の処理（完璧な画像合成とプレビュー固定）
+        shutterBtn.addEventListener('click', () => {
+            const ctx = canvas.getContext('2d');
+            
+            // アップロードされたフレーム画像（2250x4000）の等倍サイズをキャンバスに指定
+            const targetWidth = frameImg.naturalWidth || 2250;
+            const targetHeight = frameImg.naturalHeight || 4000;
+            
+            canvas.width = targetWidth;
+            canvas.height = targetHeight;
+
+            const videoWidth = video.videoWidth;
+            const videoHeight = video.videoHeight;
+            const videoAspect = videoWidth / videoHeight;
+            const targetAspect = targetWidth / targetHeight;
+            
+            let sourceX = 0, sourceY = 0, sourceWidth = videoWidth, sourceHeight = videoHeight;
+
+            // 比率を崩さないためのカメラ映像トリミング位置計算
+            if (videoAspect > targetAspect) {
+                sourceWidth = videoHeight * targetAspect;
+                sourceX = (videoWidth - sourceWidth) / 2;
+            } else {
+                sourceHeight = videoWidth / targetAspect;
+                sourceY = (videoHeight - sourceHeight) / 2;
+            }
+
+            // 【確実な鏡写し保存ロジック】
+            // 内カメラ（user）の時は、写真データ自体をあらかじめ左右反転してキャンバスに描画します
+            if (useFacingMode === "user") {
+                ctx.translate(targetWidth, 0);
+                ctx.scale(-1, 1);
+            }
+
+            // 背景にカメラ映像を描画
+            ctx.drawImage(video, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, targetWidth, targetHeight);
+
+            // 変形マトリクスをリセット（上からのせるフレーム画像は反転させないため）
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+            // 手前にフレーム画像を100%等倍で合成（これにより上下左右が絶対に切れません）
+            ctx.drawImage(frameImg, 0, 0, targetWidth, targetHeight);
+
+            // UIを撮影後プレビューモードに切り替え
+            canvas.classList.remove('hidden'); // 生成されたキャンバス（静止画）を表示
+            video.classList.add('hidden');     // 動いているビデオ映像を隠す
+            cameraControls.classList.add('hidden');
+            resultControls.style.display = 'flex';
+            topBanner.classList.add('hidden');
+
+            // 共有用データ（Blob）を生成
+            canvas.toBlob((blob) => {
+                capturedBlob = blob;
+            }, 'image/png');
+        });
+
+        // 4. スマートフォン標準の共有シート呼び出し
+        shareBtn.addEventListener('click', async () => {
+            if (!capturedBlob) {
+                alert("画像データの準備中です。もう一度お試しください。");
+                return;
+            }
+
+            const dateStr = new Date().toISOString().slice(0,10).replace(/-/g,"");
+            const fileName = `toyota_united_${dateStr}.png`;
+            
+            const file = new File([capturedBlob], fileName, { type: 'image/png' });
+
+            if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                try {
+                    await navigator.share({
+                        files: [file],
+                        title: 'トヨタユナイテッド静岡 ARカメラ',
+                        text: 'ユナぴょんと一緒に写真を撮ったよ！'
+                    });
+                } catch (err) {
+                    if (err.name !== 'AbortError') {
+                        console.error('共有に失敗しました:', err);
+                    }
+                }
+            } else {
+                // PCや非対応ブラウザ向けフォールバック
+                const dataUrl = canvas.toDataURL('image/png');
+                const a = document.createElement('a');
+                a.href = dataUrl;
+                a.download = fileName;
+                a.click();
+            }
+        });
+
+        // 5. もう一度撮影（リセット処理）
+        retryBtn.addEventListener('click', () => {
+            canvas.classList.add('hidden');
+            video.classList.remove('hidden');
+            cameraControls.classList.remove('hidden');
+            resultControls.style.display = 'none';
+            topBanner.classList.remove('hidden');
+            capturedBlob = null;
+        });
+
+        window.addEventListener('load', startCamera);
+    </script>
+</body>
+</html>
